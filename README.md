@@ -9,6 +9,10 @@ These files describe service behavior, API contracts, and implementation tasks.
 - `openspec/changes/api-gateway-service/specs/spec.md`
 - `openspec/changes/api-gateway-service/design.md`
 - `openspec/changes/api-gateway-service/tasks.md`
+- `.specify/memory/constitution.md`
+- `specs/api-gateway/spec.md`
+- `specs/api-gateway/plan.md`
+- `specs/api-gateway/tasks.md`
 
 ## Next steps
 - Review `proposal.md`, `specs/spec.md`, and `tasks.md` under `openspec/changes/`.

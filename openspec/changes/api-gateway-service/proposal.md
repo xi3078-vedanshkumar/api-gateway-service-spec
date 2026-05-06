@@ -1,64 +1,85 @@
-# API Gateway Service Proposal
+Title: API Gateway Service — Technical Proposal
 
-## Purpose
-Implement a centralized API Gateway service that serves as the single entry point for all client traffic to the HR management system. The gateway will handle cross-cutting concerns including security, routing, rate limiting, and observability, allowing downstream services to focus on business logic.
+Purpose and business value
+- Acts as the single, secure entry point for all client traffic into the platform.
+- Centralizes cross-cutting concerns: authentication, authorization, rate limiting, WAF, request normalization, observability, and safe rollout via blue-green/canary routing.
+- Reduces duplication across bounded-context services (Employees, Org, Attendance, Leave, Integration Hub) and protects downstreams from malformed or abusive traffic.
+- Improves reliability and operability with standardized correlation/tracing (OpenTelemetry) and consistent error surfaces.
 
-## Business Value
-- **Enhanced Security**: Centralized authentication, authorization, and WAF protection reduces attack surface
-- **Improved Reliability**: Rate limiting and circuit breaking prevent system overload
-- **Better Observability**: Unified entry point enables comprehensive monitoring and tracing
-- **Simplified Client Integration**: Single endpoint for all API interactions
-- **Flexible Deployment**: Support for blue-green and canary deployments without client changes
+In scope
+- HTTP(S) termination and proxying to downstream services:
+  - ANY /employees/**
+  - ANY /org/**
+  - ANY /attendance/**
+  - ANY /leave/**
+  - ANY /integrations/**
+- Security:
+  - JWT validation (OIDC), OAuth2 scope enforcement.
+  - Optional policy checks via OPA (if configured).
+  - mTLS between gateway and downstream services; TLS for client connections.
+- Safety:
+  - WAF rule evaluation and request normalization.
+  - Per-tenant rate limiting and burst control.
+- Observability:
+  - Inject and propagate X-Correlation-ID.
+  - Distributed tracing/metrics/logs via OpenTelemetry.
+- Progressive delivery:
+  - Blue-green and canary traffic shifting at route-level.
 
-## In-Scope
-- JWT validation and OAuth2 scope enforcement
-- Request routing to 8 downstream services (employees, org, attendance, leave, integrations, auth, etc.)
-- Per-tenant rate limiting
-- WAF rule execution and request normalization
-- Correlation ID injection and propagation
-- Traffic shifting for deployment strategies
-- mTLS termination
-- Request/response logging and metrics
+Out of scope
+- Domain business logic for Employees, Org, Attendance, Leave, Integrations, or Auth.
+- Managing user identity issuance (IdP duties) beyond JWT verification.
+- Direct database persistence or data transformation beyond normalization needed for routing/security.
+- Long-lived sessions or WebSocket upgrades (unless explicitly enabled in future changes; TODO).
+- Caching of responses (not part of this change; TODO evaluate separately).
 
-## Out-of-Scope
-- Business logic implementation
-- Data persistence (except configuration)
-- User authentication (delegated to Identity service)
-- Service mesh functionality
-- GraphQL federation
-- WebSocket proxying
+Responsibilities (summary)
+- Terminate and authenticate requests, authorize scopes and policies, enforce per-tenant rate limits.
+- Detect and filter malicious traffic via WAF; normalize inputs before routing.
+- Route to bounded-context services over mTLS; propagate correlation and tracing context.
+- Support controlled rollouts with traffic splitting per route.
 
-## Responsibilities
-- Terminate client connections and proxy to downstream services
-- Validate JWTs and enforce OAuth2 scopes
-- Apply per-tenant rate limits
-- Execute WAF rules and normalize requests
-- Inject and propagate correlation IDs for distributed tracing
-- Support traffic-shifting for blue-green and canary deployments
+Impacted and depending systems
+- Upstream/infra dependencies:
+  - Identity & Access (OIDC/JWT validation and scopes)
+  - Observability stack (OpenTelemetry backends)
+  - Secrets Management (TLS keys/certs, OIDC config)
+- Downstream (proxy targets):
+  - Employees Service
+  - Org Service
+  - Attendance Service
+  - Leave Service
+  - Integration Hub
+  - Other bounded-context services (not enumerated here; TODO as routes are added)
 
-## Impacted Systems
-**Upstream Dependencies:**
-- Identity & Access Service (JWT validation)
-- Observability Platform (OpenTelemetry)
-- Secrets Management (certificates, keys)
+Acceptance criteria
+- Routing and security
+  - Given a valid JWT with required OAuth2 scopes
+    - When a client calls ANY /employees/** (or /org/**, /attendance/**, /leave/**, /integrations/**)
+    - Then the request is routed to the correct downstream service over mTLS, with Authorization stripped or forwarded per policy, and a 2xx/3xx/4xx/5xx from downstream is proxied back preserving status and content-type.
+  - Given an invalid/missing JWT
+    - When a client calls any routed path
+    - Then the gateway rejects with 401 (invalid/missing) or 403 (insufficient scopes) without contacting downstreams.
+- WAF and normalization
+  - Given a request violating a WAF rule or containing disallowed patterns
+    - When the request reaches the WAF phase
+    - Then the gateway returns 403, logs a security event, and does not forward downstream.
+- Rate limiting (per-tenant)
+  - Given a tenant exceeds the configured per-tenant rate/burst
+    - When additional requests arrive within the window
+    - Then the gateway returns 429 with standard retry headers; downstream is not invoked.
+- Observability and correlation
+  - Given any incoming request with/without X-Correlation-ID
+    - When processed
+    - Then outbound request includes the propagated or newly generated X-Correlation-ID, and trace/span context is exported via OpenTelemetry; logs/metrics include route, tenant, and upstream target labels.
+- Progressive delivery
+  - Given a route configured for canary or blue-green
+    - When requests arrive
+    - Then traffic is split according to configured weights or selectors; rollbacks can be performed by updating weights to 0/100 without downtime.
+- mTLS
+  - All upstream connections to downstream services succeed only with valid client certs; failures are surfaced as 502/503 with clear error classification in logs.
+- Data models used by the gateway are materialized/configured:
+  - ApiRouteConfig, RateLimitPolicy, JwtValidationConfig, WafRule, CorrelationContext are maintained and auditable.
 
-**Downstream Services:**
-- Employee Management Service
-- Organization Service
-- Attendance Service
-- Leave Management Service
-- Integration Hub Service
-- Auth Service
-- Two additional services (TBD)
-
-## Acceptance Criteria
-- [ ] All client requests route through the gateway to appropriate downstream services
-- [ ] Invalid JWTs are rejected with 401 Unauthorized
-- [ ] Rate limits are enforced per tenant with appropriate 429 responses
-- [ ] WAF rules block malicious requests before reaching services
-- [ ] Every request has a correlation ID for end-to-end tracing
-- [ ] Traffic can be shifted between service versions without downtime
-- [ ] Gateway handles 10,000+ requests/second with <50ms added latency
-- [ ] All requests are logged with correlation IDs and response times
-- [ ] Health checks report gateway and downstream service status
-- [ ] Configuration changes apply without gateway restart
+Related features
+- F-01, F-02
